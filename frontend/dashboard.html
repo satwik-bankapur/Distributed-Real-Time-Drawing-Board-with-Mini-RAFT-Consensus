@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MiniRAFT Dashboard</title>
+  <meta name="description" content="Gateway dashboard for MiniRAFT cluster monitoring">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body {
+      font-family:'Inter',system-ui,sans-serif;
+      background:#f0f2f5; color:#2d3436;
+      min-height:100vh;
+    }
+
+    /* ── Header ────── */
+    .header {
+      background:linear-gradient(135deg,#2d3436,#353b48);
+      padding:20px 32px;
+      display:flex; align-items:center; justify-content:space-between;
+      box-shadow:0 2px 12px rgba(0,0,0,0.15);
+    }
+    .header h1 { color:#fff; font-size:22px; font-weight:800; }
+    .header .sub { color:#b2bec3; font-size:13px; margin-top:2px; }
+    .header-right { display:flex; align-items:center; gap:12px; }
+    .refresh-btn {
+      padding:8px 20px; border:none; border-radius:8px;
+      background:#00b894; color:#fff;
+      font-size:13px; font-weight:700;
+      cursor:pointer; transition:all 0.2s;
+      font-family:'Inter',sans-serif;
+    }
+    .refresh-btn:hover { background:#00a884; transform:translateY(-1px); }
+    .auto-label { color:#b2bec3; font-size:12px; }
+
+    .container { max-width:1100px; margin:0 auto; padding:24px 32px; }
+
+    /* ── Stat cards ── */
+    .stat-grid {
+      display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+      gap:16px; margin-bottom:28px;
+    }
+    .stat-card {
+      background:#fff; border-radius:12px;
+      padding:20px 22px;
+      box-shadow:0 2px 12px rgba(0,0,0,0.04);
+      border-left:4px solid #dfe6e9;
+      transition:transform 0.2s, box-shadow 0.2s;
+    }
+    .stat-card:hover { transform:translateY(-2px); box-shadow:0 6px 20px rgba(0,0,0,0.08); }
+    .stat-card.accent-green { border-left-color:#00b894; }
+    .stat-card.accent-blue { border-left-color:#0984e3; }
+    .stat-card.accent-purple { border-left-color:#6c5ce7; }
+    .stat-card.accent-red { border-left-color:#d63031; }
+    .stat-card .label {
+      font-size:10px; font-weight:700;
+      text-transform:uppercase; letter-spacing:1.2px;
+      color:#636e72; margin-bottom:8px;
+    }
+    .stat-card .value { font-size:32px; font-weight:800; color:#2d3436; line-height:1; }
+    .stat-card .hint { font-size:11px; color:#b2bec3; margin-top:6px; }
+    .stat-card .hint .dot {
+      display:inline-block; width:6px; height:6px;
+      border-radius:50%; margin-right:4px;
+    }
+    .dot-green { background:#00b894; }
+    .dot-yellow { background:#fdcb6e; }
+    .dot-red { background:#d63031; }
+
+    /* ── Section ──── */
+    .section { margin-bottom:28px; }
+    .section-title {
+      font-size:16px; font-weight:700;
+      margin-bottom:14px; color:#2d3436;
+    }
+
+    /* ── Cluster ──── */
+    .replica-list { display:flex; flex-direction:column; gap:10px; }
+    .replica-card {
+      background:#fff; border-radius:10px;
+      padding:16px 20px;
+      display:flex; align-items:center; justify-content:space-between;
+      box-shadow:0 1px 8px rgba(0,0,0,0.04);
+      transition:all 0.2s;
+    }
+    .replica-card:hover { box-shadow:0 4px 16px rgba(0,0,0,0.08); }
+    .replica-left { display:flex; align-items:center; gap:12px; }
+    .replica-dot {
+      width:10px; height:10px; border-radius:50%;
+      flex-shrink:0;
+    }
+    .replica-dot.on { background:#00b894; }
+    .replica-dot.off { background:#d63031; }
+    .replica-name { font-weight:700; font-size:14px; }
+    .replica-url { font-size:11px; color:#b2bec3; }
+    .replica-right { display:flex; align-items:center; gap:16px; }
+    .replica-meta { text-align:right; font-size:11px; color:#636e72; line-height:1.6; }
+    .role-badge {
+      padding:4px 12px; border-radius:6px;
+      font-size:11px; font-weight:700;
+      text-transform:uppercase; letter-spacing:0.5px;
+    }
+    .role-badge.leader { background:#00b894; color:#fff; }
+    .role-badge.follower { background:#0984e3; color:#fff; }
+    .role-badge.candidate { background:#fdcb6e; color:#2d3436; }
+    .role-badge.unknown { background:#dfe6e9; color:#636e72; }
+
+    /* ── Metrics table */
+    .metrics-table {
+      width:100%; background:#fff;
+      border-radius:10px; overflow:hidden;
+      box-shadow:0 1px 8px rgba(0,0,0,0.04);
+    }
+    .metrics-table table { width:100%; border-collapse:collapse; }
+    .metrics-table th {
+      text-align:left; padding:12px 20px;
+      font-size:10px; font-weight:700;
+      text-transform:uppercase; letter-spacing:1px;
+      color:#636e72; background:#fafafa;
+      border-bottom:1px solid #f0f0f0;
+    }
+    .metrics-table td {
+      padding:10px 20px; font-size:13px;
+      border-bottom:1px solid #f5f5f5;
+    }
+    .metrics-table tr:last-child td { border-bottom:none; }
+    .metrics-table td:first-child { font-weight:600; color:#0984e3; }
+    .metrics-table td:last-child { font-weight:700; color:#2d3436; text-align:right; }
+
+    /* ── Event log ── */
+    .log-panel {
+      background:#fff; border-radius:10px;
+      box-shadow:0 1px 8px rgba(0,0,0,0.04);
+      padding:16px 20px;
+      max-height:320px; overflow-y:auto;
+    }
+    .log-entry {
+      padding:5px 0; font-size:11px;
+      font-family:'SF Mono','Fira Code',monospace;
+      color:#636e72; border-bottom:1px solid #f8f8f8;
+      word-break:break-all;
+    }
+    .log-entry:last-child { border-bottom:none; }
+    .log-entry.election { color:#e17055; }
+    .log-entry.commit { color:#00b894; }
+    .log-entry.error { color:#d63031; }
+    .log-entry.warn { color:#fdcb6e; }
+
+    /* ── Nav link ─── */
+    .nav-link {
+      display:inline-block; margin-top:20px;
+      padding:8px 20px; border-radius:8px;
+      background:#6c5ce7; color:#fff;
+      text-decoration:none; font-size:13px; font-weight:600;
+      transition:all 0.2s;
+    }
+    .nav-link:hover { background:#5a4bd1; }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <h1>MiniRaft</h1>
+    <div class="sub">Collaborative Drawing Dashboard</div>
+  </div>
+  <div class="header-right">
+    <button class="refresh-btn" onclick="fetchData()">REFRESH NOW</button>
+    <span class="auto-label" id="auto-label">Updating in 3s</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Stat cards -->
+  <div class="stat-grid" id="stat-grid">
+    <div class="stat-card accent-green">
+      <div class="label">Connected Clients</div>
+      <div class="value" id="s-clients">—</div>
+      <div class="hint"><span class="dot dot-green"></span> <span id="s-clients-hint">Active</span></div>
+    </div>
+    <div class="stat-card accent-blue">
+      <div class="label">Strokes Forwarded</div>
+      <div class="value" id="s-forwarded">—</div>
+      <div class="hint" id="s-forwarded-hint">Idle</div>
+    </div>
+    <div class="stat-card accent-purple">
+      <div class="label">Committed Strokes</div>
+      <div class="value" id="s-committed">—</div>
+      <div class="hint" id="s-committed-hint">—</div>
+    </div>
+    <div class="stat-card accent-red">
+      <div class="label">Failed Operations</div>
+      <div class="value" id="s-failed">—</div>
+      <div class="hint" id="s-failed-hint">0% failure</div>
+    </div>
+  </div>
+
+  <!-- Cluster Status -->
+  <div class="section">
+    <div class="section-title">Cluster Status</div>
+    <div class="replica-list" id="replica-list">
+      <div class="replica-card"><span style="color:#b2bec3">Loading…</span></div>
+    </div>
+  </div>
+
+  <!-- Performance Metrics -->
+  <div class="section">
+    <div class="section-title">Performance Metrics</div>
+    <div class="metrics-table">
+      <table>
+        <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+        <tbody id="metrics-body">
+          <tr><td>Total Messages</td><td id="m-messages">—</td></tr>
+          <tr><td>Total Broadcasts</td><td id="m-broadcasts">—</td></tr>
+          <tr><td>Strokes Forwarded</td><td id="m-forwarded">—</td></tr>
+          <tr><td>Failed Strokes</td><td id="m-failed">—</td></tr>
+          <tr><td>Pending Queue</td><td id="m-pending">—</td></tr>
+          <tr><td>Current Leader</td><td id="m-leader">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Event Log -->
+  <div class="section">
+    <div class="section-title">Event Log</div>
+    <div class="log-panel" id="log-panel">
+      <div class="log-entry">Waiting for data…</div>
+    </div>
+  </div>
+
+  <a class="nav-link" href="/">← Back to Whiteboard</a>
+</div>
+
+<script>
+  let countdown = 3;
+  let timer = null;
+
+  async function fetchData() {
+    try {
+      const res = await fetch('/api/dashboard-data');
+      const d = await res.json();
+      render(d);
+    } catch (e) {
+      console.error('Dashboard fetch failed:', e);
+    }
+    countdown = 3;
+  }
+
+  function render(d) {
+    // Stat cards
+    document.getElementById('s-clients').textContent = d.connectedClients ?? 0;
+    document.getElementById('s-forwarded').textContent = d.metrics?.strokesForwarded ?? 0;
+    document.getElementById('s-committed').textContent = d.metrics?.strokesCommitted ?? 0;
+    document.getElementById('s-failed').textContent = d.metrics?.failedOps ?? 0;
+
+    const fwd = d.metrics?.strokesForwarded || 0;
+    const fail = d.metrics?.failedOps || 0;
+    const pct = fwd + fail > 0 ? ((fail / (fwd + fail)) * 100).toFixed(1) : 0;
+    document.getElementById('s-failed-hint').textContent = pct + '% failure';
+    document.getElementById('s-forwarded-hint').textContent = fwd > 0 ? 'Active' : 'Idle';
+
+    // leader name from URL
+    let leaderName = '—';
+    if (d.currentLeader) {
+      leaderName = d.currentLeader.split('//')[1]?.split(':')[0] || d.currentLeader;
+    }
+
+    // Cluster status
+    const list = document.getElementById('replica-list');
+    if (d.replicas && d.replicas.length) {
+      list.innerHTML = d.replicas.map(r => {
+        const name = r.id || r.url?.split('//')[1]?.split(':')[0] || 'unknown';
+        const url = r.url || '';
+        const on = r.online !== false;
+        const role = r.role || 'unknown';
+        return `
+          <div class="replica-card">
+            <div class="replica-left">
+              <span class="replica-dot ${on ? 'on' : 'off'}"></span>
+              <div>
+                <div class="replica-name">${name.charAt(0).toUpperCase() + name.slice(1)}</div>
+                <div class="replica-url">${url}</div>
+              </div>
+            </div>
+            <div class="replica-right">
+              <div class="replica-meta">
+                Term: ${r.term ?? '—'}<br>
+                Entries: ${r.log_length ?? '—'} | Commit: ${r.commit_index ?? '—'}
+              </div>
+              <span class="role-badge ${role}">${role.toUpperCase()}</span>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    // Performance metrics
+    document.getElementById('m-messages').textContent = d.metrics?.totalMessages ?? '—';
+    document.getElementById('m-broadcasts').textContent = d.metrics?.totalBroadcasts ?? '—';
+    document.getElementById('m-forwarded').textContent = d.metrics?.strokesForwarded ?? '—';
+    document.getElementById('m-failed').textContent = d.metrics?.failedOps ?? '—';
+    document.getElementById('m-pending').textContent = d.pendingStrokes ?? 0;
+    document.getElementById('m-leader').textContent = leaderName;
+
+    // Find committed index from leader replica
+    const leaderReplica = (d.replicas || []).find(r => r.role === 'leader');
+    document.getElementById('s-committed-hint').textContent =
+      leaderReplica ? `Index ${leaderReplica.commit_index}` : '—';
+
+    // Event log
+    const logPanel = document.getElementById('log-panel');
+    if (d.eventLog && d.eventLog.length) {
+      logPanel.innerHTML = d.eventLog.map(ev => {
+        const t = new Date(ev.time).toLocaleTimeString();
+        return `<div class="log-entry ${ev.type || ''}">[${t}] ${ev.msg}</div>`;
+      }).join('');
+    } else {
+      logPanel.innerHTML = '<div class="log-entry">No events yet</div>';
+    }
+  }
+
+  // Auto-refresh
+  function tick() {
+    countdown--;
+    document.getElementById('auto-label').textContent = `Updating in ${countdown}s`;
+    if (countdown <= 0) fetchData();
+  }
+
+  fetchData();
+  timer = setInterval(tick, 1000);
+</script>
+</body>
+</html>

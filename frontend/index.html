@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MiniRAFT Collaborative Whiteboard</title>
+  <meta name="description" content="Real-time collaborative drawing board powered by Mini-RAFT consensus">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: #f0f2f5;
+      color: #2d3436;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Header ────────────────────── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      background: linear-gradient(135deg, #2d3436, #353b48);
+      color: #fff;
+      flex-shrink: 0;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.15);
+    }
+    header h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; }
+    header .subtitle { font-size: 12px; color: #b2bec3; margin-top: 2px; }
+    .conn-badge {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 16px; border-radius: 20px;
+      font-size: 12px; font-weight: 600;
+      transition: all 0.3s ease;
+    }
+    .conn-badge.online { background: rgba(0,184,148,0.15); color: #00b894; }
+    .conn-badge.offline { background: rgba(214,48,49,0.15); color: #d63031; }
+    .conn-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    .conn-badge.online .conn-dot { background: #00b894; }
+    .conn-badge.offline .conn-dot { background: #d63031; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    /* ── Main layout ──────────────── */
+    .main { display: flex; flex: 1; overflow: hidden; }
+
+    /* ── Sidebar ──────────────────── */
+    .sidebar {
+      width: 240px; flex-shrink: 0;
+      padding: 16px;
+      overflow-y: auto;
+      background: #fff;
+      border-right: 1px solid #e0e0e0;
+    }
+    .panel {
+      border: 1px solid #e8e8e8;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 14px;
+      background: #fafafa;
+    }
+    .panel h3 {
+      font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1px;
+      color: #636e72; margin-bottom: 12px;
+    }
+    .panel label {
+      font-size: 11px; font-weight: 600;
+      text-transform: uppercase; color: #636e72;
+      display: block; margin-bottom: 6px;
+    }
+
+    /* Color picker */
+    .color-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    #color-picker {
+      width: 48px; height: 36px; border: 2px solid #dfe6e9;
+      border-radius: 8px; cursor: pointer; padding: 2px;
+      background: transparent;
+    }
+    #color-picker::-webkit-color-swatch-wrapper { padding: 0; }
+    #color-picker::-webkit-color-swatch { border: none; border-radius: 5px; }
+
+    /* Size slider */
+    .size-row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    #size-slider {
+      flex: 1; height: 6px; -webkit-appearance: none; appearance: none;
+      background: #dfe6e9; border-radius: 3px; outline: none;
+    }
+    #size-slider::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 18px; height: 18px;
+      background: #e17055; border-radius: 50%; cursor: pointer;
+      box-shadow: 0 2px 6px rgba(225,112,85,0.4);
+    }
+    #size-val { font-size: 12px; color: #636e72; font-weight: 600; min-width: 32px; }
+
+    /* Tool buttons */
+    .tool-row { display: flex; gap: 8px; margin-bottom: 4px; }
+    .tool-btn {
+      flex: 1; padding: 8px 0; border: 1px solid #dfe6e9;
+      border-radius: 8px; background: #fff;
+      font-size: 13px; font-weight: 600; color: #636e72;
+      cursor: pointer; transition: all 0.2s;
+      font-family: 'Inter', sans-serif;
+    }
+    .tool-btn:hover { border-color: #b2bec3; }
+    .tool-btn.active { background: #00b894; color: #fff; border-color: #00b894; }
+
+    /* Action buttons */
+    .action-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+    .act-btn {
+      padding: 7px 12px; border: 1px solid #dfe6e9;
+      border-radius: 8px; background: #fff;
+      font-size: 12px; font-weight: 500; color: #2d3436;
+      cursor: pointer; transition: all 0.2s;
+      font-family: 'Inter', sans-serif;
+    }
+    .act-btn:hover { background: #f5f5f5; border-color: #b2bec3; }
+    .act-btn.danger {
+      background: #ff7675; color: #fff; border-color: #ff7675;
+    }
+    .act-btn.danger:hover { background: #d63031; }
+
+    /* Session stats */
+    .stat-row {
+      display: flex; justify-content: space-between;
+      padding: 6px 0; font-size: 12px;
+      border-bottom: 1px solid #f0f0f0;
+    }
+    .stat-row:last-of-type { border-bottom: none; }
+    .stat-label { color: #636e72; font-weight: 600; text-transform: uppercase; font-size: 10px; }
+    .stat-value { color: #2d3436; font-weight: 700; font-family: 'SF Mono', monospace; }
+    .client-tag {
+      display: flex; align-items: center; gap: 6px;
+      margin-top: 10px; padding: 6px 10px;
+      background: #dfe6e9; border-radius: 6px;
+      font-size: 11px; color: #636e72;
+    }
+    .client-dot { width: 8px; height: 8px; border-radius: 50%; background: #00b894; }
+
+    /* ── Canvas area ─────────────── */
+    .canvas-wrap {
+      flex: 1; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      padding: 20px;
+      overflow: hidden;
+    }
+    .canvas-container {
+      border: 2px dashed #b2bec3;
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+      overflow: hidden;
+    }
+    canvas {
+      display: block; cursor: crosshair;
+      background: #fff;
+    }
+    .canvas-footer {
+      text-align: center; margin-top: 12px;
+      font-size: 12px; color: #b2bec3;
+      display: flex; align-items: center; gap: 20px; justify-content: center;
+    }
+    .shortcuts { display: flex; gap: 6px; align-items: center; }
+    kbd {
+      display: inline-block; padding: 2px 7px;
+      background: #e8e8e8; border-radius: 4px;
+      font-size: 11px; font-weight: 600; color: #636e72;
+      border: 1px solid #ddd;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>MiniRAFT Collaborative Whiteboard</h1>
+    <div class="subtitle">Real-time sketching over WebSocket broadcast</div>
+  </div>
+  <div id="conn-badge" class="conn-badge offline">
+    <span class="conn-dot"></span>
+    <span id="conn-text">Connecting…</span>
+  </div>
+</header>
+
+<div class="main">
+  <aside class="sidebar">
+
+    <!-- Brush -->
+    <div class="panel">
+      <h3>Brush</h3>
+      <label>Color</label>
+      <div class="color-row">
+        <input type="color" id="color-picker" value="#000000">
+      </div>
+      <label>Size <span id="size-val">3px</span></label>
+      <div class="size-row">
+        <input type="range" id="size-slider" min="1" max="20" value="3">
+      </div>
+      <div class="tool-row">
+        <button id="btn-pen" class="tool-btn active" onclick="setTool('draw')">Pen</button>
+        <button id="btn-eraser" class="tool-btn" onclick="setTool('erase')">Eraser</button>
+      </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="panel">
+      <h3>Actions</h3>
+      <div class="action-btns">
+        <button class="act-btn" onclick="undo()">Undo</button>
+        <button class="act-btn" onclick="clearLocal()">Clear Local</button>
+        <button class="act-btn danger" onclick="clearForEveryone()">Clear For Everyone</button>
+        <button class="act-btn" onclick="exportPNG()">Export PNG</button>
+      </div>
+    </div>
+
+    <!-- Session -->
+    <div class="panel">
+      <h3>Session</h3>
+      <div class="stat-row"><span class="stat-label">Total Strokes</span><span class="stat-value" id="st-strokes">0</span></div>
+      <div class="stat-row"><span class="stat-label">Reconnects</span><span class="stat-value" id="st-reconnects">0</span></div>
+      <div class="stat-row"><span class="stat-label">Leader</span><span class="stat-value" id="st-leader">—</span></div>
+      <div class="stat-row"><span class="stat-label">Term</span><span class="stat-value" id="st-term">—</span></div>
+      <div class="stat-row"><span class="stat-label">Avg Latency</span><span class="stat-value" id="st-latency">—</span></div>
+      <div class="client-tag">
+        <span class="client-dot"></span>
+        Client <span id="client-id">xxxxx</span> | <span id="client-color">#000</span>
+      </div>
+    </div>
+  </aside>
+
+  <div class="canvas-wrap">
+    <div class="canvas-container">
+      <canvas id="canvas" width="1100" height="700"></canvas>
+    </div>
+    <div class="canvas-footer">
+      Draw with mouse, stylus, or touch. Strokes broadcast in real time.
+      <span class="shortcuts">Shortcuts: <kbd>P</kbd> <kbd>E</kbd> <kbd>Ctrl/Cmd+Z</kbd></span>
+    </div>
+  </div>
+</div>
+
+<script>
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+
+  // ── State ──────────────────────────────────────────
+  let drawing = false;
+  let lastX = 0, lastY = 0;
+  let color = '#000000';
+  let tool = 'draw';
+  let brushSize = 3;
+  let strokesSent = 0;
+  let strokesCommitted = 0;
+  let reconnects = -1; // first connect isn't a reconnect
+  const myClientId = Math.random().toString(36).slice(2, 8);
+  const pendingStrokes = new Map(); // strokeId -> sentAt
+  let latencySamples = [];
+  let undoStack = []; // canvas ImageData snapshots
+  const MAX_UNDO = 15;
+
+  // Stroke batch queue
+  let strokeBatch = [];
+  let batchTimer = null;
+
+  document.getElementById('client-id').textContent = myClientId;
+  document.getElementById('client-color').textContent = color;
+
+  // ── Tools ──────────────────────────────────────────
+  function setTool(t) {
+    tool = t;
+    document.getElementById('btn-pen').classList.toggle('active', t === 'draw');
+    document.getElementById('btn-eraser').classList.toggle('active', t === 'erase');
+    canvas.style.cursor = t === 'erase' ? 'cell' : 'crosshair';
+  }
+
+  document.getElementById('color-picker').addEventListener('input', function() {
+    color = this.value;
+    document.getElementById('client-color').textContent = color;
+  });
+
+  document.getElementById('size-slider').addEventListener('input', function() {
+    brushSize = +this.value;
+    document.getElementById('size-val').textContent = brushSize + 'px';
+  });
+
+  // Keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'p' || e.key === 'P') setTool('draw');
+    if (e.key === 'e' || e.key === 'E') setTool('erase');
+    if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
+  });
+
+  // ── Drawing ────────────────────────────────────────
+  function drawStroke(s) {
+    const w = Math.max(1, Number(s.width || 1));
+    ctx.save();
+    if (s.tool === 'erase') {
+      ctx.globalCompositeOperation = 'destination-out';
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    ctx.beginPath();
+    ctx.moveTo(s.x0, s.y0);
+    ctx.lineTo(s.x1, s.y1);
+    ctx.strokeStyle = s.tool === 'erase' ? '#000' : (s.color || '#000');
+    ctx.lineWidth = w;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function getPos(e) {
+    const r = canvas.getBoundingClientRect();
+    const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+    if (t) return { x: t.clientX - r.left, y: t.clientY - r.top };
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function newStrokeBase() {
+    return { color, width: brushSize, tool, clientId: myClientId, strokeId: Math.random().toString(36).slice(2) };
+  }
+
+  function saveUndoState() {
+    undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+    if (undoStack.length > MAX_UNDO) undoStack.shift();
+  }
+
+  function startDraw(e) {
+    e.preventDefault();
+    saveUndoState();
+    drawing = true;
+    const p = getPos(e);
+    lastX = p.x; lastY = p.y;
+  }
+
+  function moveDraw(e) {
+    if (!drawing) return;
+    e.preventDefault();
+    const p = getPos(e);
+    const stroke = { x0: lastX, y0: lastY, x1: p.x, y1: p.y, ...newStrokeBase() };
+    drawStroke(stroke);
+    queueStroke(stroke);
+    lastX = p.x; lastY = p.y;
+  }
+
+  function stopDraw(e) {
+    if (!drawing) return;
+    drawing = false;
+  }
+
+  canvas.addEventListener('mousedown', startDraw);
+  canvas.addEventListener('mousemove', moveDraw);
+  canvas.addEventListener('mouseup', stopDraw);
+  canvas.addEventListener('mouseleave', stopDraw);
+  canvas.addEventListener('touchstart', startDraw, { passive: false });
+  canvas.addEventListener('touchmove', moveDraw, { passive: false });
+  canvas.addEventListener('touchend', stopDraw, { passive: false });
+
+  function queueStroke(stroke) {
+    pendingStrokes.set(stroke.strokeId, Date.now());
+    strokeBatch.push(stroke);
+    if (!batchTimer) batchTimer = setTimeout(flushBatch, 16);
+    strokesSent++;
+    document.getElementById('st-strokes').textContent = strokesSent;
+  }
+
+  function flushBatch() {
+    batchTimer = null;
+    if (!strokeBatch.length) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'strokes', strokes: strokeBatch }));
+    }
+    strokeBatch = [];
+  }
+
+  // ── Actions ────────────────────────────────────────
+  function undo() {
+    if (!undoStack.length) return;
+    ctx.putImageData(undoStack.pop(), 0, 0);
+  }
+
+  function clearLocal() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    undoStack = [];
+  }
+
+  function clearForEveryone() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    undoStack = [];
+    pendingStrokes.clear();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'clear' }));
+    }
+  }
+
+  function exportPNG() {
+    const link = document.createElement('a');
+    link.download = 'miniraft-whiteboard.png';
+    link.href = canvas.toDataURL();
+    link.click();
+  }
+
+  // ── WebSocket ──────────────────────────────────────
+  let ws = null;
+  let reconnectTimer = null;
+
+  function connect() {
+    reconnects++;
+    document.getElementById('st-reconnects').textContent = Math.max(0, reconnects);
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${scheme}://${location.host}/ws`);
+
+    ws.onopen = () => {
+      setBadge(true);
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    };
+
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+
+      const applyStroke = (s) => {
+        if (!s || s.x0 == null) return;
+        if (s.clientId !== myClientId) drawStroke(s);
+        if (s.clientId === myClientId && pendingStrokes.has(s.strokeId)) {
+          const rtt = Date.now() - pendingStrokes.get(s.strokeId);
+          pendingStrokes.delete(s.strokeId);
+          latencySamples.push(rtt);
+          if (latencySamples.length > 20) latencySamples.shift();
+          const avg = Math.round(latencySamples.reduce((a, b) => a + b, 0) / latencySamples.length);
+          document.getElementById('st-latency').textContent = avg + ' ms';
+        }
+        strokesCommitted++;
+      };
+
+      if (msg.type === 'stroke') {
+        applyStroke(msg.stroke);
+      } else if (msg.type === 'strokes') {
+        (msg.strokes || []).forEach(applyStroke);
+      } else if (msg.type === 'full_log') {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        undoStack = [];
+        (msg.log || []).forEach(s => { if (s && s.x0 != null) drawStroke(s); });
+      } else if (msg.type === 'clear') {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        undoStack = [];
+        pendingStrokes.clear();
+      } else if (msg.type === 'leader_change' || msg.type === 'leader') {
+        const id = msg.leader_id || '—';
+        const t = msg.term || '—';
+        document.getElementById('st-leader').textContent = id;
+        document.getElementById('st-term').textContent = t;
+      }
+    };
+
+    ws.onclose = () => {
+      setBadge(false);
+      reconnectTimer = setTimeout(connect, 2000);
+    };
+    ws.onerror = () => {};
+  }
+
+  function setBadge(on) {
+    const b = document.getElementById('conn-badge');
+    const t = document.getElementById('conn-text');
+    b.className = 'conn-badge ' + (on ? 'online' : 'offline');
+    t.textContent = on ? 'Connected' : 'Reconnecting…';
+  }
+
+  connect();
+</script>
+</body>
+</html>
