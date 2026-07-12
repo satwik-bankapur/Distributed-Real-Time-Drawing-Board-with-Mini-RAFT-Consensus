@@ -1,6 +1,8 @@
 const express = require('express');
 const axios = require('axios');
 const cors = require('cors');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
@@ -11,6 +13,7 @@ const ID = process.env.REPLICA_ID || 'replica1';
 const PORT = parseInt(process.env.PORT || '4001');
 const PEERS = (process.env.PEERS || '').split(',').filter(Boolean);
 const GATEWAY = process.env.GATEWAY_URL || 'http://gateway:3000';
+const DATA_DIR = process.env.DATA_DIR || null;   // unset = run without persistence
 
 // Timing (ms)
 const HEARTBEAT_MS = 300;
@@ -46,6 +49,53 @@ const idNum = parseInt(ID.replace(/\D/g, '') || '0');
 const bucketOffset = (idNum % 3) * 100;  // 0, 100, or 200ms offset
 const randTimeout = () => ELECT_MIN + bucketOffset + Math.random() * (ELECT_MAX - ELECT_MIN);
 
+// ── Persistence ─────────────────────────────────────────────────────
+// RAFT durable state: term + votedFor (persisted synchronously before
+// acting on them) and the log itself.
+const metaFile = DATA_DIR && path.join(DATA_DIR, 'meta.json');
+const logFile = DATA_DIR && path.join(DATA_DIR, 'log.json');
+
+function atomicWrite(file, data) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, file);
+}
+
+function persistMeta() {
+  if (!metaFile) return;
+  try { atomicWrite(metaFile, JSON.stringify({ term, votedFor })); }
+  catch (e) { console.log(`Meta persist failed: ${e.message}`); }
+}
+
+// ponytail: debounced full-log rewrite (group commit). A hard kill inside the
+// 250ms window can lose that node's tail; committed entries stay safe unless a
+// majority dies inside the same window. Upgrade path: NDJSON append + snapshots.
+let logSaveTimer = null;
+function scheduleLogSave() {
+  if (!logFile || logSaveTimer) return;
+  logSaveTimer = setTimeout(() => {
+    logSaveTimer = null;
+    try { atomicWrite(logFile, JSON.stringify(raftLog)); }
+    catch (e) { console.log(`Log persist failed: ${e.message}`); }
+  }, 250);
+}
+
+function loadState() {
+  if (!DATA_DIR) return;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    const m = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    term = m.term || 0;
+    votedFor = m.votedFor ?? null;
+  } catch {}
+  try {
+    raftLog = JSON.parse(fs.readFileSync(logFile, 'utf8'));
+  } catch {}
+  if (term > 0 || raftLog.length > 0) {
+    console.log(`Recovered persisted state: term=${term} log_length=${raftLog.length}`);
+  }
+}
+
 // ── Timer helpers ───────────────────────────────────────────────────
 function resetElectTimer(extraDelay = 0) {
   if (electTimer) clearTimeout(electTimer);
@@ -59,6 +109,7 @@ function stepDown(newTerm, leader = null) {
   role = 'follower';
   term = newTerm;
   votedFor = null;
+  persistMeta();
   leaderId = leader;
   if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
   resetElectTimer();
@@ -74,6 +125,11 @@ async function promoteToLeader() {
     nextIdx[p] = raftLog.length;
     matchIdx[p] = -1;
   }
+
+  // No-op entry: lets the new leader commit prior-term entries immediately
+  // (advanceCommit only counts current-term entries, per RAFT §5.4.2).
+  raftLog.push({ term, data: { type: 'noop' } });
+  scheduleLogSave();
 
   console.log(`★ LEADER term=${term}`);
 
@@ -103,6 +159,7 @@ async function startElection() {
   role = 'candidate';
   term++;
   votedFor = ID;
+  persistMeta();
   const elTerm = term;
   const lastIdx = raftLog.length - 1;
   const lastTerm = raftLog.length > 0 ? raftLog[raftLog.length - 1].term : -1;
@@ -240,6 +297,7 @@ async function syncFromLeader(leaderNodeId, fromIdx) {
     const safe = Math.max(0, fromIdx);
     if (safe < raftLog.length) raftLog.splice(safe);
     raftLog.push(...missing);
+    scheduleLogSave();
 
     commitIndex = Math.min(lc, raftLog.length - 1);
     resetElectTimer();
@@ -263,19 +321,9 @@ app.get('/log', (req, res) => {
   const committed = raftLog.slice(0, commitIndex + 1).map(e => e.data);
   let lastClear = -1;
   committed.forEach((d, i) => { if (d && d.type === 'clear') lastClear = i; });
-  const visible = committed.slice(lastClear + 1).filter(d => !(d && d.type === 'clear'));
+  const visible = committed.slice(lastClear + 1)
+    .filter(d => !(d && (d.type === 'clear' || d.type === 'noop')));
   res.json({ log: visible });
-});
-
-// Accept single stroke from gateway (leader only)
-app.post('/stroke', (req, res) => {
-  if (role !== 'leader') {
-    return res.status(307).json({ error: 'not_leader', leader_id: leaderId });
-  }
-  raftLog.push({ term, data: req.body });
-  console.log(`Appended stroke index=${raftLog.length - 1}`);
-  replicateAll();
-  res.json({ ok: true, index: raftLog.length - 1 });
 });
 
 // Accept batch of strokes from gateway (leader only)
@@ -288,6 +336,7 @@ app.post('/strokes', (req, res) => {
 
   const from = raftLog.length;
   strokes.forEach(s => raftLog.push({ term, data: s }));
+  scheduleLogSave();
   console.log(`Appended batch size=${strokes.length} range=${from}..${raftLog.length - 1}`);
   replicateAll();
   res.json({ ok: true, from_index: from, to_index: raftLog.length - 1, count: strokes.length });
@@ -299,6 +348,7 @@ app.post('/clear', (req, res) => {
     return res.status(307).json({ error: 'not_leader' });
   }
   raftLog.push({ term, data: { type: 'clear' } });
+  scheduleLogSave();
   console.log(`Appended clear index=${raftLog.length - 1}`);
   replicateAll();
   res.json({ ok: true, index: raftLog.length - 1 });
@@ -345,29 +395,9 @@ app.post('/append-entries', (req, res) => {
       raftLog.push(entries[i]);
     }
   }
+  if (entries.length) scheduleLogSave();
 
   // Advance commit index
-  if (lc > commitIndex) {
-    commitIndex = Math.min(lc, raftLog.length - 1);
-    pushCommits();
-  }
-
-  res.json({ term, success: true });
-});
-
-// Heartbeat RPC (lightweight — no entries)
-app.post('/heartbeat', (req, res) => {
-  const { term: rTerm, leader_id: lid, leader_commit: lc = -1 } = req.body;
-
-  if (rTerm < term) return res.json({ term, success: false });
-
-  if (rTerm > term) { stepDown(rTerm, lid); }
-  else {
-    leaderId = lid;
-    if (role === 'candidate') role = 'follower';
-  }
-  resetElectTimer();
-
   if (lc > commitIndex) {
     commitIndex = Math.min(lc, raftLog.length - 1);
     pushCommits();
@@ -391,6 +421,7 @@ app.post('/request-vote', (req, res) => {
 
   if (canVote && logOk) {
     votedFor = cid;
+    persistMeta();
     resetElectTimer();
     console.log(`Voted for ${cid} term=${rTerm}`);
     return res.json({ term, vote_granted: true });
@@ -411,6 +442,7 @@ app.post('/sync-log', (req, res) => {
 });
 
 // ── Start server ────────────────────────────────────────────────────
+loadState();
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Replica ${ID} started on port ${PORT} peers=${PEERS}`);
   resetElectTimer();

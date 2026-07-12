@@ -2,6 +2,11 @@ networks:
   raft-net:
     driver: bridge
 
+volumes:
+  replica1-data:
+  replica2-data:
+  replica3-data:
+
 services:
 
   frontend:
@@ -48,6 +53,9 @@ services:
       - PORT=4001
       - PEERS=http://replica2:4002,http://replica3:4003
       - GATEWAY_URL=http://gateway:3000
+      - DATA_DIR=/data
+    volumes:
+      - replica1-data:/data
     networks:
       - raft-net
     healthcheck:
@@ -67,6 +75,9 @@ services:
       - PORT=4002
       - PEERS=http://replica1:4001,http://replica3:4003
       - GATEWAY_URL=http://gateway:3000
+      - DATA_DIR=/data
+    volumes:
+      - replica2-data:/data
     networks:
       - raft-net
     healthcheck:
@@ -86,6 +97,9 @@ services:
       - PORT=4003
       - PEERS=http://replica1:4001,http://replica2:4002
       - GATEWAY_URL=http://gateway:3000
+      - DATA_DIR=/data
+    volumes:
+      - replica3-data:/data
     networks:
       - raft-net
     healthcheck:

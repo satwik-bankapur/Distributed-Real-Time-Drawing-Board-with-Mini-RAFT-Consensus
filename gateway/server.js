@@ -151,22 +151,6 @@ setTimeout(() => getLeader(), 1000);
 
 // ── REST endpoints ──────────────────────────────────────────────────
 
-// Receive single committed entry from leader
-app.post('/commit', (req, res) => {
-  const { index, term, data } = req.body;
-  if (seenCommits.has(index)) return res.json({ ok: true, deduped: 1 });
-  seenCommits.add(index);
-
-  if (data && data.type === 'clear') {
-    broadcast({ type: 'clear' });
-  } else {
-    broadcast({ type: 'stroke', stroke: data });
-  }
-  metrics.strokesCommitted++;
-  addLog(`Committed index=${index}`, 'commit');
-  res.json({ ok: true });
-});
-
 // Receive batch of committed entries from leader
 app.post('/commit-batch', (req, res) => {
   const entries = req.body.entries || [];
@@ -177,6 +161,7 @@ app.post('/commit-batch', (req, res) => {
   for (const e of entries) {
     if (seenCommits.has(e.index)) { deduped++; continue; }
     seenCommits.add(e.index);
+    if (e.data && e.data.type === 'noop') continue; // RAFT no-ops aren't drawable
     fresh.push(e);
   }
   if (!fresh.length) return res.json({ ok: true, count: 0, deduped });

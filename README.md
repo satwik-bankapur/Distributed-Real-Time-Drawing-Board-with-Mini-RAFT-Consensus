@@ -1,6 +1,12 @@
 # MiniRAFT — Fault-Tolerant Collaborative Whiteboard
 
-A distributed, fault-tolerant collaborative whiteboard built on a from-scratch implementation of the **RAFT consensus protocol** in **Node.js**. The system maintains a replicated, consistent drawing log across a cluster of nodes, surviving leader failures and network partitions without losing committed strokes.
+A distributed, fault-tolerant collaborative whiteboard built on a from-scratch implementation of the **RAFT consensus protocol** in **Node.js**. The system maintains a replicated, durable drawing log across a cluster of nodes — surviving leader crashes, quorum loss, divergent logs, and even a full-cluster power-off without losing a committed stroke.
+
+Every strong claim in this README is checked by an automated chaos test (`node test/chaos-test.js`) that kills real containers and reads back the replicated log.
+
+![Whiteboard — this client drew nothing; the sketch arrived via the replicated RAFT log (note "Total Strokes: 0")](docs/whiteboard.png)
+
+![Cluster dashboard — one leader, two followers, identical logs on all three replicas](docs/dashboard.png)
 
 ---
 
@@ -15,6 +21,7 @@ A distributed, fault-tolerant collaborative whiteboard built on a from-scratch i
   - [Leader Election](#leader-election)
   - [Log Replication](#log-replication)
   - [Commit & Broadcast](#commit--broadcast)
+  - [Persistence & Recovery](#persistence--recovery)
   - [Fault Tolerance](#fault-tolerance)
 - [API Reference](#api-reference)
 - [Verification Results](#verification-results)
@@ -77,9 +84,12 @@ graph TD
 ## Features
 
 - ✅ **RAFT consensus** — Leader election, log replication, and safe commit with majority quorum
+- ✅ **Durable state** — Term, vote, and log persisted per node; a full-cluster restart recovers every committed stroke
+- ✅ **Safety under partition-like failures** — No commit without quorum; a deposed leader's uncommitted entries are truncated on rejoin
 - ✅ **Real-time collaborative canvas** — Multi-client drawing synchronized via WebSocket
-- ✅ **Automatic failover** — New leader elected within 2–3 terms after a crash
+- ✅ **Automatic failover** — New leader elected within 2–3 terms after a crash; a no-op entry commits prior-term entries immediately
 - ✅ **Log catch-up** — Rejoining nodes sync missed entries via `/sync-log`
+- ✅ **Automated chaos test** — 9 fault-injection scenarios against real containers (`test/chaos-test.js`)
 - ✅ **Cluster dashboard** — Live view of replica roles, terms, log lengths, and event stream
 - ✅ **Stroke batching** — Gateway batches strokes (up to 64) every 12ms for throughput
 - ✅ **Duplicate suppression** — Gateway deduplicates committed entries by log index
@@ -96,7 +106,7 @@ graph TD
 ├── replica/                  # RAFT node image — built once, run 3× (config via env vars)
 │   ├── Dockerfile            # Node.js 20 Alpine
 │   ├── package.json
-│   └── server.js             # Full RAFT implementation (~420 lines)
+│   └── server.js             # Full RAFT implementation + persistence (~470 lines)
 │
 ├── gateway/
 │   ├── Dockerfile            # Node.js 20 Alpine
@@ -109,8 +119,10 @@ graph TD
 │   ├── index.html            # Collaborative whiteboard (canvas + WS client)
 │   └── dashboard.html        # Cluster monitoring dashboard
 │
+├── docs/                     # Screenshots used in this README
+│
 └── test/
-    └── chaos-test.js         # Automated fault-tolerance test (no dependencies)
+    └── chaos-test.js         # 9-phase automated fault-injection test (no dependencies)
 ```
 
 ---
@@ -148,17 +160,21 @@ docker compose down
 
 ### Run the Automated Chaos Test
 
-With the cluster up (requires Node 18+ on the host, no npm install needed):
+Requires Node 18+ on the host, no npm install needed. Start from a clean
+slate so the log-content assertions hold:
 
 ```bash
+docker compose down -v && docker compose up --build -d
 node test/chaos-test.js
 ```
 
-The test drives the cluster through its full fault-tolerance story: waits for
-an initial election, replicates strokes to all 3 nodes, **kills the live
-leader**, verifies a new leader is elected in a higher term, commits writes
-with only a 2/3 majority, restarts the dead node, and confirms it catches up
-to an identical log.
+Nine phases of real fault injection: initial election → replication to all 3
+nodes → **kill the live leader** → failover to a higher term → writes with a
+2/3 majority → rejoin catch-up → **no commit without quorum** (leader alone
+accepts entries but never commits) → **divergent-log truncation** (the deposed
+leader discards its uncommitted entries and adopts the majority's log) →
+**full-cluster restart** (every committed stroke recovered from disk).
+Assertions read actual stroke content back from each replica's `/log`.
 
 ### Kill a Node Manually
 
@@ -198,13 +214,22 @@ docker compose start replica2
 3. The gateway deduplicates by log index and **broadcasts** strokes to all WebSocket clients
 4. New clients receive the full committed log on connection (canvas replay)
 
+### Persistence & Recovery
+
+- Each replica persists RAFT durable state to a Docker volume: `meta.json` (current term + vote, written synchronously *before* acting on them, per the RAFT safety rules) and `log.json` (the full log, flushed atomically via temp-file rename)
+- On boot a node reloads its persisted term, vote, and log, then rejoins as a follower; `commit_index` is volatile per the RAFT spec and is re-established by the leader's first commit
+- On winning an election the leader appends a **no-op entry** — since RAFT only counts replicas for entries of the *current* term (§5.4.2), this is what lets a fresh leader commit everything it inherited, including after a full-cluster restart
+- Honest trade-off: log flushes are debounced by 250ms (group commit). A hard kill inside that window can lose the tail on *that node* — committed data is only at risk if a **majority** dies inside the same 250ms window. `docker compose down -v` wipes the volumes for a clean slate.
+
 ### Fault Tolerance
 
 | Scenario | Behaviour |
 |----------|-----------|
 | Leader crash | Followers time out → new election → new leader in ~2–3 terms |
 | Follower crash & rejoin | Rejoining node receives missed entries via `/sync-log` |
-| Network partition (minority) | Minority cannot form quorum; majority partition continues uninterrupted |
+| Quorum loss (2 of 3 down) | Leader keeps accepting entries but **never commits them** — no lost-update anomaly |
+| Deposed leader rejoins with divergent log | Uncommitted entries from the old term are truncated; node adopts the majority's log |
+| Full-cluster restart | All nodes reload persisted logs; new leader's no-op entry re-commits the drawing |
 | Split vote | Staggered timeouts + backoff ensure convergence in next term |
 
 ---
@@ -219,9 +244,8 @@ docker compose start replica2
 | `GET` | `/log` | Committed log entries (visible strokes) |
 | `POST` | `/strokes` | Accept stroke batch from gateway (leader only) |
 | `POST` | `/clear` | Append a canvas-clear marker (leader only) |
-| `POST` | `/append-entries` | RAFT AppendEntries RPC |
+| `POST` | `/append-entries` | RAFT AppendEntries RPC (doubles as heartbeat when empty) |
 | `POST` | `/request-vote` | RAFT RequestVote RPC |
-| `POST` | `/heartbeat` | Lightweight heartbeat (no entries) |
 | `POST` | `/sync-log` | Return committed entries from a given index (leader only) |
 
 ### Gateway Endpoints
@@ -244,11 +268,50 @@ Produced by `node test/chaos-test.js` against a live cluster:
 | Test | Result |
 |------|--------|
 | Initial leader election | ✅ Single leader elected |
-| Log replication (3 nodes) | ✅ All replicas converge on identical log + commit index |
+| Log replication (3 nodes) | ✅ All replicas converge on identical log content, fully committed |
 | Leader kill → failover | ✅ New leader elected in a higher term |
 | Writes with 2/3 majority | ✅ Strokes committed while one node is down |
 | Node rejoin → catch-up | ✅ Rejoined node syncs to full cluster consistency |
+| No commit without quorum | ✅ Lone leader appended 5 entries; commit index never moved |
+| Divergent-log truncation | ✅ Deposed leader discarded uncommitted entries, adopted majority log |
+| Full-cluster restart | ✅ All committed strokes recovered from disk on all 3 nodes |
 | Gateway leader tracking | ✅ Gateway re-routes to the new leader |
+
+<details>
+<summary>Actual test transcript</summary>
+
+```
+▶ Initial leader election
+  PASS  Initial leader election — replica3 is leader in term 1
+
+▶ Log replication (3 nodes)
+  PASS  Log replication (3 nodes) — all replicas identical at log_length=11, fully committed
+
+▶ Failover after killing leader (replica3)
+  PASS  Failover after killing leader (replica3) — replica2 elected in term 2
+
+▶ Writes with 2/3 majority
+  PASS  Writes with 2/3 majority — batch B committed by 2 nodes while replica3 was down
+
+▶ Rejoin + catch-up (replica3)
+  PASS  Rejoin + catch-up (replica3) — replica3 synced batches A+B, full cluster consistent
+
+▶ No commit without quorum
+  PASS  No commit without quorum — leader appended 5 entries alone but commit_index stayed at 21
+
+▶ Divergent-log truncation on rejoin
+  PASS  Divergent-log truncation on rejoin — replica2 discarded its 5 uncommitted entries and adopted batch D
+
+▶ Full-cluster restart durability
+  PASS  Full-cluster restart durability — all 3 replicas recovered A=10, B=10, D=5 from disk (log_length=30)
+
+▶ Gateway leader tracking
+  PASS  Gateway leader tracking — gateway routes to http://replica1:4001
+
+9/9 checks passed. Consensus, safety, and durability verified. ✔
+```
+
+</details>
 
 ---
 
