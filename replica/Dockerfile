@@ -1,6 +1,6 @@
 FROM node:20-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm install --production
+RUN npm install --omit=dev
 COPY . .
-CMD ["node", "--watch", "server.js"]
+CMD ["node", "server.js"]

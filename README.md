@@ -18,6 +18,7 @@ A distributed, fault-tolerant collaborative whiteboard built on a from-scratch i
   - [Fault Tolerance](#fault-tolerance)
 - [API Reference](#api-reference)
 - [Verification Results](#verification-results)
+- [Notable Bugs Fixed Along the Way](#notable-bugs-fixed-along-the-way)
 - [Tech Stack](#tech-stack)
 
 ---
@@ -89,28 +90,27 @@ graph TD
 ## Project Structure
 
 ```
-miniproject/
+.
 ├── docker-compose.yml        # 5-service stack with health checks and networking
 │
-├── replica/                  # Shared RAFT node image (built once, used 3×)
-│   ├── Dockerfile            # Node.js 20 Alpine with --watch hot reload
+├── replica/                  # RAFT node image — built once, run 3× (config via env vars)
+│   ├── Dockerfile            # Node.js 20 Alpine
 │   ├── package.json
 │   └── server.js             # Full RAFT implementation (~420 lines)
-│
-├── replica1/                 # Bind-mounted runtime data for replica1
-├── replica2/                 # Bind-mounted runtime data for replica2
-├── replica3/                 # Bind-mounted runtime data for replica3
 │
 ├── gateway/
 │   ├── Dockerfile            # Node.js 20 Alpine
 │   ├── package.json          # express, ws, axios, cors
 │   └── server.js             # WebSocket hub + leader routing (~320 lines)
 │
-└── frontend/
-    ├── Dockerfile            # Nginx Alpine
-    ├── nginx.conf            # WS proxy + API rewrite + static serving
-    ├── index.html            # Collaborative whiteboard (canvas + WS client)
-    └── dashboard.html        # Cluster monitoring dashboard
+├── frontend/
+│   ├── Dockerfile            # Nginx Alpine
+│   ├── nginx.conf            # WS proxy + API rewrite + static serving
+│   ├── index.html            # Collaborative whiteboard (canvas + WS client)
+│   └── dashboard.html        # Cluster monitoring dashboard
+│
+└── test/
+    └── chaos-test.js         # Automated fault-tolerance test (no dependencies)
 ```
 
 ---
@@ -124,14 +124,11 @@ miniproject/
 ### Run the Cluster
 
 ```bash
-# Clone / navigate to the project
-cd miniproject
-
 # Build images and start all 5 containers in detached mode
-docker-compose up --build -d
+docker compose up --build -d
 
 # Follow logs (optional)
-docker-compose logs -f
+docker compose logs -f
 ```
 
 ### Access
@@ -146,17 +143,31 @@ docker-compose logs -f
 ### Stop the Cluster
 
 ```bash
-docker-compose down
+docker compose down
 ```
 
-### Kill a Node (Chaos Testing)
+### Run the Automated Chaos Test
+
+With the cluster up (requires Node 18+ on the host, no npm install needed):
+
+```bash
+node test/chaos-test.js
+```
+
+The test drives the cluster through its full fault-tolerance story: waits for
+an initial election, replicates strokes to all 3 nodes, **kills the live
+leader**, verifies a new leader is elected in a higher term, commits writes
+with only a 2/3 majority, restarts the dead node, and confirms it catches up
+to an identical log.
+
+### Kill a Node Manually
 
 ```bash
 # Simulate replica2 failure
-docker-compose stop replica2
+docker compose stop replica2
 
-# Watch failover in dashboard, then bring it back
-docker-compose start replica2
+# Watch failover in the dashboard, then bring it back
+docker compose start replica2
 ```
 
 ---
@@ -228,15 +239,42 @@ docker-compose start replica2
 
 ## Verification Results
 
+Produced by `node test/chaos-test.js` against a live cluster:
+
 | Test | Result |
 |------|--------|
-| 3-node initial election | ✅ Leader elected in term 1 |
-| Leader kill → failover | ✅ New leader within 2–3 terms |
-| Node rejoin → sync | ✅ 41 entries synced via `/sync-log` |
-| Dashboard data | ✅ All metrics, replica cards, event log populated |
-| Whiteboard connection | ✅ Connected badge, leader/term shown |
-| Stroke broadcast | ✅ Drawing replicated to all clients in real time |
-| Duplicate suppression | ✅ Commit-batch deduplication verified |
+| Initial leader election | ✅ Single leader elected |
+| Log replication (3 nodes) | ✅ All replicas converge on identical log + commit index |
+| Leader kill → failover | ✅ New leader elected in a higher term |
+| Writes with 2/3 majority | ✅ Strokes committed while one node is down |
+| Node rejoin → catch-up | ✅ Rejoined node syncs to full cluster consistency |
+| Gateway leader tracking | ✅ Gateway re-routes to the new leader |
+
+---
+
+## Notable Bugs Fixed Along the Way
+
+**Nginx API proxy 404** — when `proxy_pass` uses a variable, nginx does not
+auto-strip the location prefix. Fixed with an explicit rewrite:
+
+```nginx
+location /api/ {
+    rewrite ^/api/(.*) /$1 break;
+    proxy_pass http://$gateway_upstream;
+}
+```
+
+**Election race condition** — the original code used `Promise.allSettled` and
+counted votes only after *all* peers responded. During that wait, a
+`RequestVote` from a competing candidate could step this node down, discarding
+an already-won election. Fixed by promoting immediately inside the per-peer
+callback the moment a majority is reached.
+
+**Split-vote oscillation** — with the leader dead, the two survivors kept
+stealing leadership from each other: the new leader's first heartbeat arrived
+*after* the voter's election timer expired. Fixed with a wider timeout range
+(1500–3000ms instead of 500–800ms), an ID-based bucket offset (0/100/200ms) to
+stagger elections, and exponential backoff after failed elections.
 
 ---
 

@@ -19,9 +19,6 @@ services:
     build: ./gateway
     ports:
       - "3000:3000"
-    volumes:
-      - ./gateway:/app
-      - /app/node_modules
     environment:
       - REPLICA_URLS=http://replica1:4001,http://replica2:4002,http://replica3:4003
       - GATEWAY_PORT=3000
@@ -46,9 +43,6 @@ services:
     build: ./replica
     ports:
       - "4001:4001"
-    volumes:
-      - ./replica1:/app
-      - /app/node_modules
     environment:
       - REPLICA_ID=replica1
       - PORT=4001
@@ -68,9 +62,6 @@ services:
     build: ./replica
     ports:
       - "4002:4002"
-    volumes:
-      - ./replica2:/app
-      - /app/node_modules
     environment:
       - REPLICA_ID=replica2
       - PORT=4002
@@ -90,9 +81,6 @@ services:
     build: ./replica
     ports:
       - "4003:4003"
-    volumes:
-      - ./replica3:/app
-      - /app/node_modules
     environment:
       - REPLICA_ID=replica3
       - PORT=4003
